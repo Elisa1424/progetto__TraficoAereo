@@ -1,0 +1,872 @@
+---
+title: "Analisi traffico voli internazionali degli aeroporti di Linate, Malpensa e Fiumicino"
+author: "Elisabetta Lapenna - 170691"
+date: "`r Sys.Date()`"
+css: stileProgetto.css
+output: 
+  rmdformats::readthedown:
+  highlight: kate
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r setup, include=FALSE}
+library(knitr)
+library(rmdformats)
+#knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+## Global options
+options(max.print=2000)
+knitr::opts_chunk$set(echo=FALSE,
+	             cache=TRUE,
+               prompt=FALSE,
+               tidy=TRUE,
+               comment=NA,
+               message=FALSE,
+               warning=FALSE)
+opts_knit$set(width=75)
+```
+
+```{r caricamento librerie, include=FALSE}
+library(ggplot2)
+library(dplyr)
+library(tidyverse) # Collection of all the good stuff like dplyr, ggplot2 ect.
+library(magrittr) # For extra-piping operators (eg. %<>%)
+library(data.table) # Good format to work with large datasets
+library(skimr) # Nice descriptives
+library(igraph) # Network analysis
+library(tidygraph) # Tidy network analysis
+library(ggraph) # ggplot-like nw plotting
+library(Matrix)
+library(purrr)
+library(plotly)
+library(htmltools)
+library(multigraph)
+library(wordcloud2)
+library(wordcloud)
+library(poweRlaw)
+library(lpSolve)
+library(lpSolveAPI)
+```
+
+# Introduzione
+
+## Analisi traffico voli internazionali su Linate, Malpensa e Fiumicino
+
+```{r script analisi, include=FALSE}
+source("function/analisi_strutturale.R", local = knitr::knit_global())
+```
+
+Il sistema aeroportuale italiano rappresenta uno dei pilastri della
+connettività europea. In un panorama caratterizzato da una crescente
+mobilità globale, gli scali di **Roma Fiumicino (FCO)**, **Milano
+Malpensa (MXP)** e **Milano Linate (LIN)** non sono semplici nodi di
+transito, ma veri e propri 'gateways' che definiscono il posizionamento
+economico e turistico del Paese.
+
+```{r caricamento file, include=FALSE}
+fileCSV <- "voli.csv"
+database <- read.csv(fileCSV)
+database <- read_delim("voli.csv", delim = ";", escape_double = FALSE, trim_ws = TRUE)
+names(database)[names(database) == "Paese di origine o destinazione"] <- "paese"
+  
+```
+
+## Fonte dei dati
+
+I dati analizzati in questo progetto sono stati scaricati dal sito
+Istat, ente pubblico di ricerca italiano. E' stato selezionato il
+settore servizi, per poi concentrarsi sul trasporto aereo di voli
+internazionali che partono e arrivano dagli aeroporti di Linate,
+Malpensa e Fiumicino.
+
+Il file CSV presenta record relativi
+
+-   ai valori di arrivo dei voli in ognuno dei tre aereoporti
+
+-   ai valori di partenza dei voli in ognuno dei tre aereoporti
+
+In più, i dati si dividono in voli per trasporti commerciali e in voli
+di trasporto passegeri. Inoltre, sono presenti informazioni come i paesi
+di arrivo e partenza dei voli per ognuno dei 3 aeroporti, l'anno di
+partenza o arrivo del volo, ed infine il numero di voli per ogni record.
+
+# Analisi descrittiva dei dati
+
+La tabella delle informazioni principali descrive il periodo di raccolta
+dei dati, il numero di voli per tipo di volo e per arrivo o ritorno dei
+voli. Inoltre, vengono rappresentati la media dei voli per paese.
+
+```{r analisi descrittiva, echo=FALSE, paged.print=FALSE}
+
+S<-analisi_strutturale(object = database, k=100, pause = FALSE)
+```
+
+```{r}
+
+db<-select(database, paese, num_voli)
+  
+  result9<- db %>%
+    group_by(paese) %>%
+    summarise(
+      n_voli = sum(num_voli, na.rm = TRUE), mean_voli = format(sum(num_voli, na.rm = TRUE)/length(num_voli), digits= 7)) %>%
+    arrange(desc(n_voli)) %>%
+    slice_head(n = 10)
+
+
+g=ggplot(data=result9, aes(x=reorder(.data$paese, n_voli), y=.data$mean_voli)) +
+    geom_bar(stat="identity", fill="grey90")+
+    labs(title="Paesi con maggior traffico aereo", x = "Paesi")+
+    labs(y = "Media dei voli")+
+    theme(text = element_text(color = "#444444")
+          ,panel.background = element_rect(fill = '#FFFFFF')
+          ,panel.grid.minor = element_line(color = '#EFEFEF')
+          ,panel.grid.major = element_line(color = '#EFEFEF')
+          ,plot.title = element_text(size = 18)
+          ,axis.title = element_text(size = 14, color = '#555555')
+          ,axis.title.y = element_text(vjust = 1, angle = 90)
+          ,axis.title.x = element_text(hjust = 0)
+          ,axis.text.x = element_text(size=10)
+          ,axis.line.x = element_line(color="black",size=0.5)
+          ,axis.line.y = element_line(color="black",size=0.5)
+    ) +
+    coord_flip()
+
+ggplotly(g)
+```
+
+Il paese con la media dei voli maggiori è la Spagna. Mentre il paese con
+la media minore dei voli corrisponde a dati di alcuni aereoporti di
+altri paesi dell'Asia, che non riguardano l'Asia centrale.
+
+```{r}
+
+dati<-select(database, cod_aereoporto, arrivi_part, num_voli)
+db<-dati %>%
+  group_by(cod_aereoporto, arrivi_part) %>%
+#  group_by(arrivi_part) %>%
+  summarise(m = mean(num_voli, na.rm = TRUE), s = sum(num_voli,na.rm = TRUE))
+
+names(db)<-c("Aereoporto", "arrivi_part", "Media", "Somma")
+
+ggplot(data = db, aes(x = Aereoporto, y=Media , fill = arrivi_part)) +
+  geom_bar(stat = "identity", position = "dodge") +
+labs(title = "Partenze-Arrivi per Aereoporto") + 
+  scale_y_continuous(limits = c(0, 300000)) +
+  labs(x = "Aereoporti", y = "Numero Voli", fill = "Transito") + 
+  theme(legend.position = "top")
+
+  
+```
+
+Fiumicino risulta l'aeroporto con maggior numero di partenze e arrivi di
+voli commerciali e di trasporto passegeri. Mentre Linate è l'aeroporto
+con minor numero di partenze e arrivi di voli commerciali e di trasporto
+passeggeri.
+
+```{r}
+dati<-select(database, cod_aereoporto, tipo_trasp, num_voli)
+db<-dati %>%
+  group_by(cod_aereoporto, tipo_trasp) %>%
+#  group_by(arrivi_part) %>%
+  summarise(media = mean(num_voli, na.rm = TRUE), somma = sum(num_voli,na.rm = TRUE))
+
+#print(db)
+
+names(db)<-c("Aereoporto", "tipo_trasp", "Media", "Somma")
+
+ggplot(data = db, aes(x = Aereoporto, y=Media , fill = tipo_trasp)) +
+  geom_bar(stat = "identity", position = "dodge") +
+labs(title = "Tipi Trasporto per Aereoporto") + 
+  labs(x = "Aereoporti", y = "Numero Voli", fill = "Tipo Trasporto") + 
+  theme(legend.position = "top")
+```
+
+Fiumicino risulta l'aeroporto con maggior numero di voli di tipo
+trasporto passegeri. Mentre Linate ha il numero inferiore di voli per
+trasporto passeggeri. Per quanto riguarda i voli di tipo commerciale,
+Malpensa risulta l'aeroporto con maggior numero di voli, a differenza di
+Linate che ha il minor numero di voli.
+
+```{r}
+dati<-select(database, cod_aereoporto, tipo_trasp, num_voli)
+db<-dati %>%
+  group_by(cod_aereoporto, tipo_trasp) 
+#  group_by(arrivi_part) %>%
+#  summarise(media = mean(num_voli, na.rm = TRUE), somma = sum(num_voli,na.rm = TRUE))
+
+#print(db)
+
+ggplot(data = db, mapping = aes(x = num_voli, y = cod_aereoporto)) + 
+ geom_boxplot() +
+  labs(title = "Distribuzione Maggiore dei dati") + 
+  labs(y = "Media dei voli", x = "Aeroporto") +
+  scale_x_continuous(limits= c(-1000, 1000000)) +
+  coord_flip()
+
+```
+
+Con il grafico precedente, è possibile visionare la distribuzione del
+numero dei voli per ogni aeroporto. Infatti, è possibile notare che il
+valore mediano dei numeri dei voli per l'aeroporto di Malpensa e
+Fiumicino è superiore allo zero, mentre per l'aeroporto di Linate si ha
+maggiormente un numero dei voli vicino allo zero e altri valori
+maggiori, meno frequenti sopra la zero.
+
+# Analisi di rete
+
+## Rete Bipartita
+
+Continuiamo l'analisi dei dati sui voli internazionali degli aeroporti
+di Linate, Malpensa e Fiumicino, attraverso la costruzione di una rete
+bipartita, che va ad analizzare i collegamenti effettivi tra gli
+aeroporti e i diersi paesi, ossia i soli record del nostro database con
+valori diversi da zero.
+
+La prima rete bipartita creata, fa riferimento ai collegamenti dei tre
+aeroporti con i diversi paesi, presi in analisi nell'anno 2023. La rete
+mostra i diversi paesi che hanno in comune l'aeroporto a cui sono
+collegati.
+
+E' possibile notare come sia stato denso il traffico aereo nei diversi
+aeroporti in alcuni paesi, e a vista d'occhio è evidente come
+l'aeroporto di Fiumicino ha avuto il maggior numero di collegamenti
+nell'anno 2023.
+
+```{r}
+
+db<-select(database, tipo_trasp, anno, cod_aereoporto, paese, num_voli)
+
+newdb<-filter(db, num_voli<100 , anno == 2023, num_voli != 0)
+
+db2_23<-select(newdb, cod_aereoporto, paese)
+#print(db2_23)
+
+vector<-unique(db2_23[[1]])
+vector2<-unique(db2_23[[2]])
+
+nodi <- data.frame(
+  name = c(vector, vector2),
+  type = c(rep(FALSE, length(vector)), rep(TRUE, length(vector2)))
+)
+
+g_23 <- graph_from_data_frame(d = db2_23, vertices = nodi, directed = FALSE)
+posizioni_etichette <- ifelse(V(g_23)$type == FALSE, -pi/2, pi/2)
+plot(g_23, 
+     layout = layout_as_bipartite,
+     vertex.size = 3,
+     asp = 0,
+     vertex.label.cex = 0.5,
+     vertex.label.dist = 1.5,
+      vertex.label.degree = posizioni_etichette, 
+     vertex.color = ifelse(V(g_23)$type, "lightblue", "salmon"))
+
+```
+
+Di seguito, la relativa matrice di incidenza della rete bipartita
+nell'anno 2023:
+
+```{r}
+B_23 = as_incidence_matrix(g_23, sparse = FALSE)
+(matrice_binaria <- ifelse(B_23 > 0, 1, 0))
+```
+
+La seconda rete bipartita creata, invece, fa riferimento ai collegamenti
+dei tre aeroporti con i diversi paesi, presi in analisi nell'anno 2024.
+La rete mostra i diversi paesi che hanno in comune l'aeroporto a cui
+sono collegati, ed è possibile notare come alcuni paesi, come l'Asia e
+l'Asia centrale, che erano presenti nella prima rete bipartita, in
+quest'ultima non sono presenti. Questo evidenzia come alcuni paesi
+nell'anno 2024 non hanno collegamenti in comune con gli aeroporti in
+esame.
+
+```{r}
+
+db<-select(database, tipo_trasp, anno, cod_aereoporto, paese, num_voli)
+
+newdb<-filter(db, num_voli<100 , anno == 2024, num_voli != 0)
+
+db2_24<-select(newdb, cod_aereoporto, paese)
+
+vector<-unique(db2_24[[1]])
+vector2<-unique(db2_24[[2]])
+
+nodi <- data.frame(
+  name = c(vector, vector2),
+  type = c(rep(FALSE, length(vector)), rep(TRUE, length(vector2)))
+)
+
+g_24 <- graph_from_data_frame(d = db2_24, vertices = nodi, directed = FALSE)
+posizioni_etichette <- ifelse(V(g_24)$type == FALSE, -pi/2, pi/2)
+plot(g_24, 
+     layout = layout_as_bipartite, 
+     vertex.size = 3,
+     asp = 0,
+     vertex.label.cex = 0.5,
+     vertex.label.dist = 1.5,
+     vertex.label.degree = posizioni_etichette, 
+     vertex.color = ifelse(V(g_24)$type, "lightblue", "salmon"))
+
+```
+
+Di seguito, la relativa matrice di incidenza della rete bipartita
+nell'anno 2024:
+
+```{r}
+B_24 = as_incidence_matrix(g_24, sparse = FALSE)
+(matrice_binaria <- ifelse(B_24 > 0, 1, 0))
+```
+
+## Grafi diretti
+
+Ogni record del database fa riferimento alla partenza o all'arrivo di
+numeri di voli, da o per un determinato paese, nell'anno 2023 o 2024.
+
+Nel seguente grafo diretto circolare, è stato rappresentato il traffico
+aereo internazionale, dove i nodi sono rappresentati dai paesi e gli
+aeroporti, mentre gli archi diretti denotano le partenze e gli arrivi
+dai rispettivi nodi.
+
+#### Analisi traffico aereo anno 2023:
+
+```{r}
+db<-select(database, tipo_trasp, anno, cod_aereoporto, paese, num_voli, arrivi_part, descr_paese)
+
+newdb<-filter(db, num_voli<100 , anno == 2023, num_voli != 0)
+db2<-select(newdb, cod_aereoporto, paese, arrivi_part, descr_paese)
+
+vector<-(db2[[1]])
+vector2<-(db2[[2]])
+vector3<-(db2[[3]])
+
+package = tibble(
+  name = c(vector,vector2)
+)
+
+relazione1 <- db2 %>%
+  mutate(
+    from = ifelse(arrivi_part=='AR', paese, cod_aereoporto ),
+    to = ifelse(arrivi_part=='AR', cod_aereoporto, paese )
+  )  
+
+relazione<-select(relazione1, from, to)
+
+g1 <- graph_from_data_frame(relazione, directed = TRUE)
+
+l = layout_in_circle(g1)
+
+plot(g1, layout = l, 
+     edge.arrow.size = 0.5, 
+     vertex.label.color = "black", 
+     rescale = TRUE,  
+     margin = c(0, 0, 0, 0.8), 
+     vertex.size = 15, 
+     asp = 0, 
+     vertex.label.cex = 0.8)
+
+legend(x = 1.3 , y = 1, 
+       legend = paste(relazione1$paese, ":", relazione1$descr_paese), 
+       bty = "n",  
+       cex = 0.5,
+       title = "Legenda Nodi")  
+
+```
+
+Tramite la rete è possibile notare come i nodi che identificano gli
+aeroporti di Malpensa (MXP), Linate (LIN) e Fiumicino (FCO) sono
+maggiormente puntati da altri nodi, e da essi partono altrettanti archi.
+Questo perchè il database preso in esame contiene dati su arrivi e
+partenze da tali aeroporti. Inoltre, si può osservare che anche
+altrettanti nodi, che identificano i paesi internazioni, sono puntati da
+archi e puntano egli stessi ad altri nodi, identificando quindi partenze
+e arrivi.
+
+Successivamente, si è passati all'analisi della centralità di grado dei
+nodi del grafo diretto precedente, relativo all'anno 2023, mettendo in
+risalto i nodi importanti.
+
+```{r}
+A1<-as.matrix(relazione)
+degreeCentrality = function(A, mode) {
+  n = nrow(A)
+  e = rep(1, n);
+  if (mode == "in") x = e %*% A
+  if (mode == "out") x = e %*% t(A) 
+  if (mode == "total") x = e %*% (A + t(A)); 
+  return(as.vector(x));
+}  
+
+(A1 = as_adjacency_matrix(g1, sparse=FALSE))
+```
+
+Tramite la costruzione della matrice di adiacenza del nostro grafo, è
+possibile calcolare la centralità di grado sia per gli archi entranti,
+uscenti e totali.
+
+I valori della centralità di grado per ogni nodo, sulla base degli archi
+entranti sono i seguenti:
+
+```{r}
+degreeCentrality(A1, mode = "in")
+```
+
+Dai valori ottenuti, è possibile notare il valore più alto di centralità
+di grado pari a 14, appartenente al nodo FCO, così da identificarlo come
+nodo maggiormente connesso nella rete per archi entranti.
+
+I valori della centralità di grado per ogni nodo, sulla base degli archi
+uscenti sono i seguenti:
+
+```{r}
+degreeCentrality(A1, mode = "out")
+```
+
+Dai valori ottenuti, è possibile notare il valore più alto di centralità
+di grado pari a 12, appartenente al nodo FCO, così da identificarlo come
+nodo maggiormente connesso nella rete per archi uscenti.
+
+I valori della centralità di grado per ogni nodo, sulla base degli archi
+totali sono i seguenti:
+
+```{r}
+degreeCentrality(A1, mode = "total")
+```
+
+Dai valori ottenuti, è possibile notare il valore più alto di centralità
+di grado pari a 26, appartenente al nodo FCO, così da identificarlo come
+nodo maggiormente connesso nella rete per archi totali, sia entranti che
+uscenti.
+
+In seguito, l'analisi si è concentrata sul calcolo della centralità di
+autovettore, andando ad analizzare l'importanza di ogni nodo, non solo
+in base a quante connessioni ha, ma anche a quanti nodi importanti è
+connesso.
+
+```{r}
+ev = eigen_centrality(g1) 
+(x = ev$vector)
+```
+
+I nodi relativi agli aeroporti italiani hanno alta centralità di
+autovettore, soprattutto Linate e Malpensa, poichè come abbiamo già
+detto sono i nodi con maggiori archi entranti ed uscenti. Inoltre, è
+possibile notare come il valore di centralità relativo al nodo di FCO
+sia più alto rispetto agli altri due aeroporti italiani. Questo perchè,
+il nodo ha molti archi entranti che partono da nodi altrettanto
+importanti.
+
+Di seguito, l'autovalore dominante della matrice di adiacenza del grafo.
+
+```{r}
+(lambda = ev$value)
+
+```
+
+Di seguito, lo stesso grafo di prima, dove i nodi in questo caso sono i
+valori della centralità di autovettore calcolata per ogni nodo.
+
+```{r}
+coords = layout_in_circle(g1)
+plot(g1, layout = coords, 
+     vertex.size = 15, 
+     edge.arrow.size = 0.6,
+     rescale = TRUE,
+     vertex.color = "white",
+     vertex.label = round(x, 2),
+     vertex.label.cex = 0.8, asp = 0)
+```
+
+In seguito, l'analisi si è concentrata sul calcolo del PageRank per ogni
+singolo nodo della rete, andando quindi a misurare l'importanza di ogni
+nodo in base alla loro connessione con altri nodi importanti oppure se
+sono fortemente connessi, utilizzando il fattore di smorzamento standard
+pari a 0.85.
+
+```{r}
+pr =  page_rank(g1, 
+                damping = 0.85, 
+                personalized = rep(1, vcount(g1)))
+
+(x = pr$vector)
+
+```
+
+Il valore più alto di PageRank appartiene al nodo FCO, il quale nel
+nostro grafo risulta fortemente connesso, seguito dal nodo LIN. I nodi
+UK, ES, SK, HU, AU possiedono il valore più basso di PageRank poichè nel
+nostro grafo questi nodi sono costituiti da una sola connessione con un
+nodo importante.
+
+Di seguito, la rappresentazione del nosto grafo di riferimento, dove i
+nodi in questo caso sono i valori di PageRank calcolati per ogni nodo.
+
+```{r}
+plot(g1, 
+     layout = coords,
+     vertex.size = 15, 
+     vertex.color = "white",
+     vertex.label = round(x, 2),
+     vertex.label.cex = 0.80,
+     edge.arrow.size = 0.4, asp = 0)
+```
+
+Ora passiamo allo studio del valore di centralità di prossimità dei
+nodi, e quindi la distanza media di un nodo rispetto a tutti gli altri.
+
+```{r}
+y = closeness(g1)
+
+(y = round(y, 3))
+
+```
+
+E' possibile subito la presenza di alcuni valori nulli per i nodi ASI,
+ASI_C, NSP, LU, PT e CH. Questo perchè, nel nostro grafo iniziale questi
+nodi sono costituiti da un solo arco che punta ad essi, qundi non esiste
+nessun valore di prossimità che gli possa permettere di raggiungere gli
+altri nodi.
+
+Successivamente, si è passati allo studio della betweenness centrality
+dei nodi della rete, per misura il grado in cui un nodo si trova sui
+cammini tra altri nodi.
+
+```{r}
+j = betweenness(g1)
+(j = round(j, 3))
+
+```
+
+Anche in questo caso, sono presenti alcuni valori nulli per determinati
+nodi, sempre per lo stesso motivo di prima, ossia la presenza per questi
+nodi di un solo arco che punta su di essi. I nodi, invece con alta
+betweenness corrispondi ai nodi LIN, FCO,MXP, i quali corrispondono ai
+nodi fortemente connessi nella rete, e hanno una granfe influenza
+all'interno del grafo. Infatti, la loro rimozione provocherebbe
+l'interruzione della maggior parte delle comunicazioni tra i diversi
+nodi.
+
+#### Analisi traffico aereo 2024:
+
+```{r}
+db<-select(database, tipo_trasp, anno, cod_aereoporto, paese, num_voli, arrivi_part, descr_paese)
+
+newdb<-filter(db, num_voli<100 , anno == 2024, num_voli != 0)
+db2<-select(newdb, cod_aereoporto, paese, arrivi_part, descr_paese)
+
+vector<-(db2[[1]])
+vector2<-(db2[[2]])
+vector3<-(db2[[3]])
+
+package = tibble(
+  name = c(vector,vector2)
+)
+
+relazione1 <- db2 %>%
+  mutate(
+    from = ifelse(arrivi_part=='AR', paese, cod_aereoporto ),
+    to = ifelse(arrivi_part=='AR', cod_aereoporto, paese )
+  )  
+
+relazione<-select(relazione1, from, to)
+
+g2 <- graph_from_data_frame(relazione, directed = TRUE)
+
+l = layout_in_circle(g2)
+
+plot(g2, layout = l, 
+     edge.arrow.size = 0.5,
+     vertex.label.color = "black",
+     rescale = TRUE,  
+     margin = c(0, 0, 0, 0.8), 
+     vertex.size = 15, 
+     edge.curved = 0.5, 
+     asp = 0, 
+     vertex.label.cex = 0.8)
+
+legend(x = 1.3 , y = 1, 
+       legend = paste(relazione1$paese, ":", relazione1$descr_paese), 
+       bty = "n",  
+       cex = 0.5,
+       title = "Legenda Nodi") 
+
+```
+
+Tramite il grafico è possibile notare come alcuni nodi, che erano
+presenti nel grafo relativo all'analisi effettuata nel 2023, in questa
+analisi non sono presenti, e ciò vuol dire che nell'anno 2024 non sono
+partiti voli dagli aeroporti di Linate, Malpensa e Fiumicino verso tali
+paesi.
+
+Anche in questo, sono state calcolate tutte le misure di centralità
+relative ai nodi del grafo per effettuare una comparazione con i dati al
+2023.
+
+Tramite la costruzione della matrice di adiacenza del nostro grafo, è
+possibile calcolare la centralità di grado sia per gli archi entranti,
+uscenti e totali.
+
+```{r}
+A1<-as.matrix(relazione)
+degreeCentrality = function(A, mode) {
+  n = nrow(A)
+  e = rep(1, n);
+  if (mode == "in") x = e %*% A
+  if (mode == "out") x = e %*% t(A) 
+  if (mode == "total") x = e %*% (A + t(A)); 
+  return(as.vector(x));
+}  
+
+(A1 = as_adjacency_matrix(g2, sparse=FALSE))
+```
+
+Tramite la costruzione della matrice di adiacenza del nostro grafo, è
+possibile calcolare la centralità di grado sia per gli archi entranti,
+uscenti e totali.
+
+I valori della centralità di grado per ogni nodo, sulla base degli archi
+entranti sono i seguenti:
+
+```{r}
+degreeCentrality(A1, mode = "in")
+```
+
+Dai valori ottenuti, è possibile notare il valore più alto di centralità
+di grado pari a 15, appartenente al nodo FCO, così da identificarlo come
+nodo maggiormente connesso nella rete per archi entranti.
+
+I valori della centralità di grado per ogni nodo, sulla base degli archi
+uscenti sono i seguenti:
+
+```{r}
+degreeCentrality(A1, mode = "out")
+```
+
+Dai valori ottenuti, è possibile notare il valore più alto di centralità
+di grado pari a 11, appartenente al nodo FCO, così da identificarlo come
+nodo maggiormente connesso nella rete per archi uscenti.
+
+I valori della centralità di grado per ogni nodo, sulla base degli archi
+totali sono i seguenti:
+
+```{r}
+degreeCentrality(A1, mode = "total")
+```
+
+Dai valori ottenuti, è possibile notare il valore più alto di centralità
+di grado pari a 26, appartenente al nodo FCO, così da identificarlo come
+nodo maggiormente connesso nella rete per archi totali, sia entranti che
+uscenti.
+
+In seguito, l'analisi si è concentrata sul calcolo della centralità di
+autovettore, andando ad analizzare l'importanza di ogni nodo, non solo
+in base a quante connessioni ha, ma anche a quanti nodi importanti è
+connesso.
+
+```{r}
+ev = eigen_centrality(g2)  #centralità di autovettore
+(x = ev$vector)
+
+```
+
+I nodi relativi agli aeroporti italiani hanno alta centralità di
+autovettore, soprattutto Linate e Malpensa, poichè come abbiamo già
+detto sono i nodi con maggiori archi entranti ed uscenti. Inoltre, è
+possibile notare come il valore di centralità relativo al nodo di FCO
+sia più alto rispetto agli altri due aeroporti italiani. Questo perchè,
+il nodo ha molti archi entranti che partono da nodi altrettanto
+importanti.
+
+Di seguito, l'autovalore dominante della matrice di adiacenza del grafo.
+
+```{r}
+(lambda = ev$value)
+```
+
+Di seguito, lo stesso grafo di prima, dove i nodi in questo caso sono i
+valori della centralità di autovettore calcolata per ogni nodo.
+
+```{r}
+coords = layout_in_circle(g2)
+plot(g2, layout = coords, 
+     vertex.size = 15, 
+     edge.arrow.size = 0.6,
+     rescale = TRUE,
+     vertex.color = "white",
+     vertex.label = round(x, 2),
+     vertex.label.cex = 0.8, asp = 0)
+```
+
+In seguito, l'analisi si è concentrata sul calcolo del PageRank per ogni
+singolo nodo della rete, andando quindi a misurare l'importanza di ogni
+nodo in base alla loro connessione con altri nodi importanti oppure se
+sono fortemente connessi, utilizzando il fattore di smorzamento standard
+pari a 0.85.
+
+```{r}
+pr =  page_rank(g2, 
+                damping = 0.85, 
+                personalized = rep(1, vcount(g2)))
+
+(x = pr$vector)
+
+```
+
+Il valore più alto di PageRank appartiene al nodo LIN, il quale nel
+nostro grafo risulta fortemente connesso, seguito dal nodo FCO. I nodi
+AME, AME_N, PT, LU, ES, CY,FR,PL possiedono il valore più basso di
+PageRank poichè nel nostro grafo questi nodi sono costituiti da una sola
+connessione con un nodo importante.
+
+Di seguito, la rappresentazione del nosto grafo di riferimento, dove i
+nodi in questo caso sono i valori di PageRank calcolati per ogni nodo.
+
+```{r}
+plot(g2, 
+     layout = coords,
+     vertex.size = 15, 
+     vertex.color = "white",
+     vertex.label = round(x, 2),
+     vertex.label.cex = 0.80,
+     edge.arrow.size = 0.4, asp = 0)
+```
+
+Ora passiamo allo studio del valore di centralità di prossimità dei
+nodi, e quindi la distanza media di un nodo rispetto a tutti gli altri.
+
+```{r}
+y = closeness(g2)
+
+(y = round(y, 3))
+```
+
+E' possibile subito la presenza di un valore nullio per il nodo SK.
+Questo perchè, nel nostro grafo iniziale questo nodo èco stituito da un
+solo arco che punta ad esso, qundi non esiste nessun valore di
+prossimità che gli possa permettere di raggiungere gli altri nodi.
+
+Successivamente, si è passati allo studio della betweenness centrality
+dei nodi della rete, per misura il grado in cui un nodo si trova sui
+cammini tra altri nodi.
+
+```{r}
+j = betweenness(g2)
+(j = round(j, 1))
+```
+
+Anche in questo caso, sono presenti alcuni valori nulli per determinati
+nodi, sempre per lo stesso motivo di prima, ossia la presenza per questi
+nodi di un solo arco che punta su di essi. I nodi, invece con alta
+betweenness corrispondi ai nodi LIN, FCO,MXP, i quali corrispondono ai
+nodi fortemente connessi nella rete, e hanno una granfe influenza
+all'interno del grafo. Infatti, la loro rimozione provocherebbe
+l'interruzione della maggior parte delle comunicazioni tra i diversi
+nodi.
+
+## Analisi delle comunità nei grafi
+
+Infine, come ultima analisi è stata applicato il rilevamento di comunità
+all'interno dei due grafi presi in analisi, relativi all'anno 2023 e
+2024. Sono stati utilizzati alcuni algoritmi di rilevamento e
+successivamente messi a confronto, ordinandondoli per il migliore in
+base alle modularità.
+
+### Rilevamento comunità grafo 2023:
+
+```{r}
+methods <- list(
+  "Edge Betweenness" = cluster_edge_betweenness,
+  "Label Propagation" = cluster_label_prop,
+  "Leading Eigenvector" = cluster_leading_eigen,
+  "Walktrap" = cluster_walktrap,
+  "Spinglass" = function(graph) cluster_spinglass(graph, spins = 10),
+  "Infomap" = cluster_infomap,
+  "Optimal" = cluster_optimal
+)
+
+# Compute modularity for each method
+results <- data.frame(Method = character(), Modularity = numeric(), stringsAsFactors = FALSE)
+
+for (method in names(methods)) {
+  tryCatch({
+    # Detect communities
+    communities <- methods[[method]](g1)
+    
+    # Compute modularity
+    modularity_value <- modularity(communities)
+    
+    # Store the result
+    results <- rbind(results, data.frame(Method = method, Modularity = modularity_value))
+  }, error = function(e) {
+    # Handle any errors (e.g., if a method is not applicable)
+    cat("Error with method:", method, "\n")
+  })
+}
+
+# Sort results by modularity in decreasing order
+results <- results[order(-results$Modularity), ]
+
+# Print the results
+print(results)
+```
+
+### Rilevamento comunità grafo 2024:
+
+```{r}
+methods <- list(
+  "Edge Betweenness" = cluster_edge_betweenness,
+  "Label Propagation" = cluster_label_prop,
+  "Leading Eigenvector" = cluster_leading_eigen,
+  "Walktrap" = cluster_walktrap,
+  "Spinglass" = function(graph) cluster_spinglass(graph, spins = 10),
+  "Infomap" = cluster_infomap,
+  "Optimal" = cluster_optimal
+)
+
+# Compute modularity for each method
+results <- data.frame(Method = character(), Modularity = numeric(), stringsAsFactors = FALSE)
+
+for (method in names(methods)) {
+  tryCatch({
+    # Detect communities
+    communities <- methods[[method]](g2)
+    
+    # Compute modularity
+    modularity_value <- modularity(communities)
+    
+    # Store the result
+    results <- rbind(results, data.frame(Method = method, Modularity = modularity_value))
+  }, error = function(e) {
+    # Handle any errors (e.g., if a method is not applicable)
+    cat("Error with method:", method, "\n")
+  })
+}
+
+# Sort results by modularity in decreasing order
+results <- results[order(-results$Modularity), ]
+
+# Print the results
+print(results)
+```
+
+# Conclusioni
+
+L’analisi effettutata ha evidenziato diversi aspetti importanti,
+soprattutto attraverso l’analisi delle varie reti.
+
+Le costruzione delle reti bipartite relative agli anni 2023 e 2024, ha
+permesso di rilevare tutti i collegamenti aerei comuni tra i diversi
+aeroporti italiani presi in analisi.
+
+Le diverse misure di centralità hanno rilevato che i nodi più importanti
+sono quelli relativi agli aeroporti di Linate, Malpensa e Fiumicino,
+poichè sono dei nodi che comunicano con la maggior parte dei nodi
+presenti sulla rete.
+
+Infine, tramite l'utilizzo dei diversi algoritmi di rilevamento delle
+comunità è stato possibile individuare l'agoritmo migliore per
+individuare delle comunità all'interno dei grafi.
+
+In conclusione, si può affermare che i paesi con un numero maggiore dei
+voli negli anni 2023 e 2024 corrispondono a quelli europei, ed inoltre,
+ci sono dei paesi per cui il traffico aereo è stato inesistente in uno
+dei due anni di rilevazione dei dati.
